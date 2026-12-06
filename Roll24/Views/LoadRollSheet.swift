@@ -42,7 +42,7 @@ struct LoadRollSheet: View {
                     .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
                     .padding(.horizontal)
 
-                    Text("Film and date stamp are locked until all \(FilmRoll.capacity) frames are shot.")
+                    Text("Film and date stamp are locked until the roll is finished or rewound.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
 

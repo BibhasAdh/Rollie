@@ -104,7 +104,7 @@ struct ArchiveView: View {
                     ContentUnavailableView(
                         "Nothing Developed Yet",
                         systemImage: "film.stack",
-                        description: Text("Photos appear here after all \(FilmRoll.capacity) frames of a roll are shot."))
+                        description: Text("Photos appear here after a roll is finished or rewound."))
                 } else {
                     List(rolls) { roll in
                         NavigationLink {

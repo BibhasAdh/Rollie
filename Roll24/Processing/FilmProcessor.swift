@@ -329,7 +329,7 @@ final class FilmProcessor: @unchecked Sendable {
             draw(input.title.uppercased(),
                  in: CGRect(x: margin, y: 90, width: stripWidth, height: 140),
                  size: 110, weight: .heavy, color: UIColor(white: 0.93, alpha: 1))
-            draw("\(input.stock.edgePrint)  •  \(FilmRoll.capacity) EXP  •  ISO \(input.stock.iso)",
+            draw("\(input.stock.edgePrint)  •  \(input.frames.count) EXP  •  ISO \(input.stock.iso)",
                  in: CGRect(x: margin, y: 245, width: stripWidth, height: 70),
                  size: 52, weight: .bold, color: amber)
             draw(input.dateRange.uppercased(),

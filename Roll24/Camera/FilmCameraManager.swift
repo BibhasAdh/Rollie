@@ -222,7 +222,6 @@ final class FilmCameraManager {
 
     @ObservationIgnored private let engine = CaptureEngine()
     @ObservationIgnored private var wantsRunning = false
-    @ObservationIgnored private var discarded: Set<UUID> = []
     @ObservationIgnored private var developing: Set<UUID> = []
     @ObservationIgnored private let shutterHaptic = UIImpactFeedbackGenerator(style: .rigid)
     @ObservationIgnored private let advanceHaptic = UIImpactFeedbackGenerator(style: .light)
@@ -297,8 +296,6 @@ final class FilmCameraManager {
                 let photo = try await engine.capture(flash: flashSetting)
                 let capturedAt = Date.now
                 isCapturing = false
-                // Don't touch a roll that was rewound during the exposure.
-                guard !discarded.contains(rollID) else { return }
                 advanceHaptic.impactOccurred()
 
                 // The darkroom takes over as soon as the last frame is exposed.
@@ -311,12 +308,6 @@ final class FilmCameraManager {
                                                      frameNumber: frame,
                                                      directory: directory)
                 }.value
-
-                // The roll may have been rewound while this frame was processing.
-                guard !discarded.contains(rollID) else {
-                    RollStorage.deleteDirectory(for: rollID)
-                    return
-                }
 
                 roll.exposures.append(FilmExposure(frameNumber: frame,
                                                    capturedAt: capturedAt,
@@ -340,11 +331,11 @@ final class FilmCameraManager {
 
     // MARK: Development
 
-    /// Finishes any roll that reached 24 frames but was interrupted before developing.
+    /// Finishes any full or rewound roll that was interrupted before developing.
     func resumeInterruptedDevelopment(context: ModelContext) async {
         let descriptor = FetchDescriptor<FilmRoll>(predicate: #Predicate { $0.statusRaw != "developed" })
         guard let rolls = try? context.fetch(descriptor) else { return }
-        for roll in rolls where roll.exposures.count >= FilmRoll.capacity {
+        for roll in rolls where roll.status == .developing || roll.exposures.count >= FilmRoll.capacity {
             await develop(roll, context: context)
         }
     }
@@ -391,10 +382,20 @@ final class FilmCameraManager {
 
     // MARK: Rewind
 
-    func discard(_ roll: FilmRoll, context: ModelContext) {
+    /// A roll can't be rewound while a frame is still being exposed or processed.
+    func canRewind(_ roll: FilmRoll) -> Bool {
+        !isCapturing && !isDeveloping && (pending[roll.id]?.isEmpty ?? true)
+    }
+
+    /// Ends the roll early: exposed frames are developed and saved to the archive.
+    /// A roll with no exposures has nothing to save, so it is simply unloaded.
+    func rewind(_ roll: FilmRoll, context: ModelContext) {
+        guard canRewind(roll) else { return }
+        guard roll.exposures.isEmpty else {
+            Task { await develop(roll, context: context) }
+            return
+        }
         let rollID = roll.id
-        discarded.insert(rollID)
-        pending[rollID] = nil
         context.delete(roll)
         do {
             try context.save()
@@ -402,6 +403,5 @@ final class FilmCameraManager {
         } catch {
             errorMessage = error.localizedDescription
         }
-        UINotificationFeedbackGenerator().notificationOccurred(.warning)
     }
 }

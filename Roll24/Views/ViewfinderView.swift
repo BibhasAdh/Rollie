@@ -16,7 +16,7 @@ struct ViewfinderView: View {
     private var activeRolls: [FilmRoll]
 
     @State private var showLoadSheet = false
-    @State private var showDiscardAlert = false
+    @State private var showRewindAlert = false
 
     private var roll: FilmRoll? { activeRolls.first }
     private var isLive: Bool { isVisible && scenePhase == .active }
@@ -38,13 +38,17 @@ struct ViewfinderView: View {
             }
         }
         .sheet(isPresented: $showLoadSheet) { LoadRollSheet() }
-        .alert("Rewind & Discard Unfinished Roll?", isPresented: $showDiscardAlert) {
-            Button("Discard Roll", role: .destructive) {
-                if let roll { camera.discard(roll, context: context) }
+        .alert("Rewind & Save Unfinished Roll?", isPresented: $showRewindAlert) {
+            Button("Rewind & Save") {
+                if let roll { camera.rewind(roll, context: context) }
             }
             Button("Keep Shooting", role: .cancel) {}
         } message: {
-            Text("Every exposure on this roll will be permanently deleted without being developed.")
+            if roll?.exposures.isEmpty == true {
+                Text("No frames have been shot, so the film will just be unloaded.")
+            } else {
+                Text("The frames shot so far will be developed and saved to the Archive. You can't add more to this roll.")
+            }
         }
         .alert("Camera", isPresented: Binding(get: { camera.errorMessage != nil },
                                               set: { if !$0 { camera.errorMessage = nil } })) {
@@ -77,8 +81,8 @@ struct ViewfinderView: View {
 
             if roll != nil {
                 Menu {
-                    Button("Rewind & Discard Unfinished Roll", systemImage: "backward.end.fill", role: .destructive) {
-                        showDiscardAlert = true
+                    Button("Rewind & Save Unfinished Roll", systemImage: "backward.end.fill") {
+                        showRewindAlert = true
                     }
                 } label: {
                     Image(systemName: "ellipsis")
@@ -86,7 +90,7 @@ struct ViewfinderView: View {
                         .frame(width: 42, height: 42)
                         .background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: 9))
                 }
-                .disabled(camera.isDeveloping)
+                .disabled(roll.map { !camera.canRewind($0) } ?? true)
             }
         }
     }
