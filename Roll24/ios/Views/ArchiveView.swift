@@ -120,6 +120,13 @@ struct ArchiveView: View {
                 }
             }
             .navigationTitle("Lightbox")
+            .toolbar {
+                NavigationLink {
+                    AppIconExportView()
+                } label: {
+                    Label("App Icon", systemImage: "app.badge")
+                }
+            }
             .alert("Delete this roll?", isPresented: Binding(get: { rollToDelete != nil },
                                                              set: { if !$0 { rollToDelete = nil } })) {
                 Button("Delete", role: .destructive, action: deleteRoll)

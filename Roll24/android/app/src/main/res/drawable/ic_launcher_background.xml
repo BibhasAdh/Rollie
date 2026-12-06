@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Viewport 1536 so the iOS 1024 design maps onto the visible 72dp of the 108dp layer. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1536"
+    android:viewportHeight="1536">
+    <path android:fillColor="#18181B" android:pathData="M0,0h1536v1536h-1536z" />
+    <group android:translateX="256" android:translateY="256">
+        <group android:pivotX="512" android:pivotY="512" android:scaleX="0.78" android:scaleY="0.78">
+            <path android:fillColor="#F5A623" android:pathData="M-600,276h2224v74h-2224z" />
+            <path android:fillColor="#C82030" android:pathData="M-600,350h2224v36h-2224z" />
+        </group>
+    </group>
+</vector>
