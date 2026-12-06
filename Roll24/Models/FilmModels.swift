@@ -4,28 +4,25 @@ import SwiftUI
 
 // MARK: - Film look parameters
 
-/// Numeric recipe for one film simulation. All colour math runs in gamma-encoded sRGB.
+/// One grading operation. All colour math runs in gamma-encoded sRGB.
+enum FilmStep: Sendable {
+    /// CIToneCurve outputs at inputs 0, 0.25, 0.5, 0.75 and 1.
+    case toneCurve([Double])
+    /// Output R, G, B rows of a CIColorMatrix plus its bias.
+    case colorMatrix(r: [Double], g: [Double], b: [Double], bias: [Double])
+    case colorControls(saturation: Double, contrast: Double, brightness: Double)
+    /// `inputNeutral` of CITemperatureAndTint, adapted to a 6500 K target.
+    case temperature(kelvin: Double, tint: Double)
+    case halation(threshold: Double, opacity: Double)
+    case sharpenLuminance(sharpness: Double, radius: Double)
+}
+
+/// The ordered recipe for one film simulation, followed by grain and vignette.
 struct FilmLook: Sendable {
-    /// Output values at input 0, 0.25, 0.5, 0.75 and 1.
-    var redCurve: [Float]
-    var greenCurve: [Float]
-    var blueCurve: [Float]
-    /// 3x3 channel mixer, rows are the output R, G, B. Rows summing to 1 keep neutrals neutral.
-    var channelMix: [[Double]]
-    var saturation: Double
-    var contrast: Double
-    var brightness: Double
-    /// Positive warms, negative cools (Kelvin offset).
-    var warmth: Double
-    /// Radius is in pixels at a 3024 px long edge.
-    var microContrastRadius: Double = 0
-    var microContrastAmount: Double = 0
-    var halationStrength: Double = 0
-    var halationThreshold: Double = 0.75
-    var grainAmount: Double
-    var grainSize: Double
-    var vignetteIntensity: Double
-    var vignetteRadius: Double
+    let steps: [FilmStep]
+    let grainIntensity: Double
+    let vignetteIntensity: Double
+    let vignetteRadius: Double
 }
 
 // MARK: - Film stocks
@@ -34,8 +31,8 @@ enum FilmStock: String, Codable, CaseIterable, Identifiable, Sendable {
     case portra400
     case cinestill800T
     case superia400
-    case hp5
-    case gold200
+    case ilfordHP5
+    case kodakGold200
 
     var id: String { rawValue }
 
@@ -44,8 +41,8 @@ enum FilmStock: String, Codable, CaseIterable, Identifiable, Sendable {
         case .portra400: "Kodak Portra 400"
         case .cinestill800T: "CineStill 800T"
         case .superia400: "Fujifilm Superia 400"
-        case .hp5: "Ilford HP5 Plus 400"
-        case .gold200: "Kodak Gold 200"
+        case .ilfordHP5: "Ilford HP5 Plus 400"
+        case .kodakGold200: "Kodak Gold 200"
         }
     }
 
@@ -54,8 +51,8 @@ enum FilmStock: String, Codable, CaseIterable, Identifiable, Sendable {
         case .portra400: "PORTRA 400"
         case .cinestill800T: "CINESTILL 800T"
         case .superia400: "SUPERIA 400"
-        case .hp5: "HP5 PLUS 400"
-        case .gold200: "GOLD 200"
+        case .ilfordHP5: "HP5 PLUS 400"
+        case .kodakGold200: "GOLD 200"
         }
     }
 
@@ -64,8 +61,8 @@ enum FilmStock: String, Codable, CaseIterable, Identifiable, Sendable {
     var iso: Int {
         switch self {
         case .cinestill800T: 800
-        case .gold200: 200
-        case .portra400, .superia400, .hp5: 400
+        case .kodakGold200: 200
+        case .portra400, .superia400, .ilfordHP5: 400
         }
     }
 
@@ -74,8 +71,8 @@ enum FilmStock: String, Codable, CaseIterable, Identifiable, Sendable {
         case .portra400: "Warm color negative. Creamy highlights, matte shadows, pastel greens and reds."
         case .cinestill800T: "Tungsten night film. Cyan shadows, amber lights and red halation."
         case .superia400: "Vivid daylight. Punchy greens and magentas with crisp contrast."
-        case .hp5: "Classic black & white. Deep tonal range and honest silver grain."
-        case .gold200: "Sunny vintage. Golden-amber cast and 90s disposable contrast."
+        case .ilfordHP5: "Classic black & white. Deep tonal range and honest silver grain."
+        case .kodakGold200: "Sunny vintage. Golden-amber cast and 90s disposable contrast."
         }
     }
 
@@ -84,8 +81,8 @@ enum FilmStock: String, Codable, CaseIterable, Identifiable, Sendable {
         case .portra400: Color(red: 0.93, green: 0.76, blue: 0.45)
         case .cinestill800T: Color(red: 0.86, green: 0.20, blue: 0.22)
         case .superia400: Color(red: 0.12, green: 0.62, blue: 0.36)
-        case .hp5: Color(red: 0.88, green: 0.88, blue: 0.86)
-        case .gold200: Color(red: 0.98, green: 0.72, blue: 0.08)
+        case .ilfordHP5: Color(red: 0.88, green: 0.88, blue: 0.86)
+        case .kodakGold200: Color(red: 0.98, green: 0.72, blue: 0.08)
         }
     }
 
@@ -94,8 +91,8 @@ enum FilmStock: String, Codable, CaseIterable, Identifiable, Sendable {
         case .portra400: Color(red: 0.48, green: 0.22, blue: 0.40)
         case .cinestill800T: Color(red: 0.08, green: 0.14, blue: 0.24)
         case .superia400: Color(red: 0.05, green: 0.24, blue: 0.16)
-        case .hp5: Color(red: 0.14, green: 0.14, blue: 0.15)
-        case .gold200: Color(red: 0.55, green: 0.10, blue: 0.08)
+        case .ilfordHP5: Color(red: 0.14, green: 0.14, blue: 0.15)
+        case .kodakGold200: Color(red: 0.55, green: 0.10, blue: 0.08)
         }
     }
 
@@ -103,53 +100,54 @@ enum FilmStock: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .portra400:
             FilmLook(
-                redCurve: [0.065, 0.280, 0.540, 0.785, 0.975],
-                greenCurve: [0.058, 0.262, 0.515, 0.765, 0.960],
-                blueCurve: [0.062, 0.255, 0.480, 0.720, 0.920],
-                channelMix: [[0.96, 0.04, 0.00], [0.04, 0.92, 0.04], [0.00, 0.05, 0.95]],
-                saturation: 0.94, contrast: 0.97, brightness: 0.008, warmth: 350,
-                halationStrength: 0.08, halationThreshold: 0.82,
-                grainAmount: 0.14, grainSize: 1.5,
-                vignetteIntensity: 0.35, vignetteRadius: 1.6)
+                steps: [
+                    .toneCurve([0.04, 0.27, 0.53, 0.78, 0.96]),
+                    .colorMatrix(r: [1.05, 0.02, 0.00], g: [0.00, 1.01, 0.01], b: [0.00, 0.00, 0.93],
+                                 bias: [0.015, 0.008, -0.010]),
+                    .colorControls(saturation: 0.92, contrast: 0.96, brightness: 0.01),
+                    .temperature(kelvin: 6100, tint: 0)
+                ],
+                grainIntensity: 0.035, vignetteIntensity: 0.25, vignetteRadius: 1.8)
         case .cinestill800T:
             FilmLook(
-                redCurve: [0.020, 0.205, 0.505, 0.805, 1.000],
-                greenCurve: [0.045, 0.255, 0.505, 0.755, 0.965],
-                blueCurve: [0.085, 0.315, 0.525, 0.710, 0.900],
-                channelMix: [[1.00, 0.00, 0.00], [0.00, 0.96, 0.04], [0.00, 0.06, 0.94]],
-                saturation: 1.02, contrast: 1.05, brightness: 0.0, warmth: -1100,
-                halationStrength: 0.85, halationThreshold: 0.72,
-                grainAmount: 0.24, grainSize: 1.9,
-                vignetteIntensity: 0.55, vignetteRadius: 1.5)
+                steps: [
+                    .toneCurve([0.02, 0.23, 0.51, 0.80, 0.98]),
+                    .temperature(kelvin: 4600, tint: -6),
+                    .colorMatrix(r: [1.02, 0.00, 0.00], g: [0.00, 1.02, 0.03], b: [0.00, 0.02, 1.08],
+                                 bias: [-0.01, 0.005, 0.025]),
+                    .halation(threshold: 0.85, opacity: 0.55),
+                    .colorControls(saturation: 1.08, contrast: 1.12, brightness: 0)
+                ],
+                grainIntensity: 0.055, vignetteIntensity: 0.40, vignetteRadius: 1.6)
         case .superia400:
             FilmLook(
-                redCurve: [0.015, 0.220, 0.510, 0.790, 0.985],
-                greenCurve: [0.025, 0.240, 0.525, 0.790, 0.980],
-                blueCurve: [0.030, 0.235, 0.500, 0.765, 0.975],
-                channelMix: [[1.10, -0.10, 0.00], [-0.08, 1.14, -0.06], [0.04, -0.12, 1.08]],
-                saturation: 1.18, contrast: 1.07, brightness: 0.0, warmth: -150,
-                grainAmount: 0.19, grainSize: 1.7,
-                vignetteIntensity: 0.40, vignetteRadius: 1.6)
-        case .hp5:
+                steps: [
+                    .toneCurve([0.01, 0.22, 0.51, 0.79, 0.99]),
+                    .colorMatrix(r: [1.03, 0.00, 0.02], g: [0.00, 1.07, 0.02], b: [0.02, 0.01, 1.04],
+                                 bias: [0.008, -0.006, 0.012]),
+                    .colorControls(saturation: 1.16, contrast: 1.10, brightness: 0)
+                ],
+                grainIntensity: 0.045, vignetteIntensity: 0.30, vignetteRadius: 1.7)
+        case .ilfordHP5:
             FilmLook(
-                redCurve: [0.020, 0.200, 0.510, 0.800, 0.975],
-                greenCurve: [0.020, 0.200, 0.510, 0.800, 0.975],
-                blueCurve: [0.020, 0.200, 0.510, 0.800, 0.975],
-                channelMix: [[0.36, 0.50, 0.14], [0.36, 0.50, 0.14], [0.36, 0.50, 0.14]],
-                saturation: 0.0, contrast: 1.08, brightness: 0.0, warmth: 0,
-                microContrastRadius: 28, microContrastAmount: 0.55,
-                grainAmount: 0.42, grainSize: 2.2,
-                vignetteIntensity: 0.55, vignetteRadius: 1.5)
-        case .gold200:
+                steps: [
+                    .colorMatrix(r: [0.42, 0.46, 0.12], g: [0.42, 0.46, 0.12], b: [0.42, 0.46, 0.12],
+                                 bias: [0, 0, 0]),
+                    .toneCurve([0.03, 0.21, 0.52, 0.81, 0.97]),
+                    .sharpenLuminance(sharpness: 0.45, radius: 1.5),
+                    .colorControls(saturation: 0, contrast: 1.22, brightness: 0)
+                ],
+                grainIntensity: 0.075, vignetteIntensity: 0.45, vignetteRadius: 1.5)
+        case .kodakGold200:
             FilmLook(
-                redCurve: [0.050, 0.265, 0.565, 0.830, 1.000],
-                greenCurve: [0.030, 0.235, 0.510, 0.775, 0.965],
-                blueCurve: [0.015, 0.180, 0.415, 0.665, 0.880],
-                channelMix: [[1.04, -0.04, 0.00], [0.00, 1.00, 0.00], [0.00, 0.04, 0.96]],
-                saturation: 1.10, contrast: 1.09, brightness: 0.005, warmth: 750,
-                halationStrength: 0.10, halationThreshold: 0.80,
-                grainAmount: 0.22, grainSize: 1.8,
-                vignetteIntensity: 0.70, vignetteRadius: 1.4)
+                steps: [
+                    .toneCurve([0.03, 0.25, 0.54, 0.80, 0.96]),
+                    .temperature(kelvin: 6600, tint: 8),
+                    .colorMatrix(r: [1.08, 0.03, 0.00], g: [0.02, 1.03, 0.00], b: [0.00, 0.00, 0.86],
+                                 bias: [0.020, 0.012, -0.015]),
+                    .colorControls(saturation: 1.14, contrast: 1.06, brightness: 0)
+                ],
+                grainIntensity: 0.050, vignetteIntensity: 0.50, vignetteRadius: 1.4)
         }
     }
 }
@@ -205,7 +203,13 @@ final class FilmRoll {
         self.statusRaw = RollStatus.loaded.rawValue
     }
 
-    var stock: FilmStock { FilmStock(rawValue: stockRaw) ?? .portra400 }
+    var stock: FilmStock {
+        switch stockRaw {
+        case "hp5": .ilfordHP5
+        case "gold200": .kodakGold200
+        default: FilmStock(rawValue: stockRaw) ?? .portra400
+        }
+    }
     var status: RollStatus { RollStatus(rawValue: statusRaw) ?? .loaded }
     var title: String { name.isEmpty ? "Untitled Roll" : name }
     var directoryURL: URL { RollStorage.directory(for: id) }

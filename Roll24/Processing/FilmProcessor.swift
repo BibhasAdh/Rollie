@@ -84,7 +84,7 @@ final class FilmProcessor: @unchecked Sendable {
 
         var image = UIImage(cgImage: rendered)
         if let dateStamp {
-            image = stamp(image, date: dateStamp)
+            image = drawDateStamp(on: image, date: dateStamp)
         }
 
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -104,45 +104,10 @@ final class FilmProcessor: @unchecked Sendable {
 
     private func apply(_ look: FilmLook, to input: CIImage) -> CIImage {
         let extent = input.extent
-        let pixelScale = max(extent.width, extent.height) / maxDimension
-
-        var image = mixChannels(input, look.channelMix)
-
-        if look.warmth != 0 {
-            image = image.applyingFilter("CITemperatureAndTint", parameters: [
-                "inputNeutral": CIVector(x: 6500 + look.warmth, y: 0),
-                "inputTargetNeutral": CIVector(x: 6500, y: 0)
-            ])
+        let graded = look.steps.reduce(input) { image, step in
+            apply(step, to: image).cropped(to: extent)
         }
-
-        image = image.applyingFilter("CIColorControls", parameters: [
-            "inputSaturation": look.saturation,
-            "inputContrast": look.contrast,
-            "inputBrightness": look.brightness
-        ])
-
-        image = image.applyingFilter("CIColorCurves", parameters: [
-            "inputCurvesData": curvesData(look),
-            "inputCurvesDomain": CIVector(x: 0, y: 1),
-            "inputColorSpace": CGColorSpace(name: CGColorSpace.sRGB)!
-        ])
-
-        if look.microContrastAmount > 0 {
-            image = image.clampedToExtent()
-                .applyingFilter("CIUnsharpMask", parameters: [
-                    "inputRadius": look.microContrastRadius * pixelScale,
-                    "inputIntensity": look.microContrastAmount
-                ])
-                .cropped(to: extent)
-        }
-
-        if look.halationStrength > 0 {
-            image = halation(image, look: look, pixelScale: pixelScale)
-        }
-
-        image = grain(over: image, amount: look.grainAmount, size: look.grainSize * pixelScale)
-
-        return image
+        return applyFilmGrain(to: graded, intensity: look.grainIntensity)
             .applyingFilter("CIVignette", parameters: [
                 "inputIntensity": look.vignetteIntensity,
                 "inputRadius": look.vignetteRadius
@@ -150,142 +115,115 @@ final class FilmProcessor: @unchecked Sendable {
             .cropped(to: extent)
     }
 
-    private func mixChannels(_ image: CIImage, _ mix: [[Double]]) -> CIImage {
-        image.applyingFilter("CIColorMatrix", parameters: [
-            "inputRVector": CIVector(x: mix[0][0], y: mix[0][1], z: mix[0][2], w: 0),
-            "inputGVector": CIVector(x: mix[1][0], y: mix[1][1], z: mix[1][2], w: 0),
-            "inputBVector": CIVector(x: mix[2][0], y: mix[2][1], z: mix[2][2], w: 0)
-        ])
+    private func apply(_ step: FilmStep, to image: CIImage) -> CIImage {
+        switch step {
+        case .toneCurve(let y):
+            return image.applyingFilter("CIToneCurve", parameters: [
+                "inputPoint0": CIVector(x: 0.00, y: y[0]),
+                "inputPoint1": CIVector(x: 0.25, y: y[1]),
+                "inputPoint2": CIVector(x: 0.50, y: y[2]),
+                "inputPoint3": CIVector(x: 0.75, y: y[3]),
+                "inputPoint4": CIVector(x: 1.00, y: y[4])
+            ])
+        case .colorMatrix(let r, let g, let b, let bias):
+            return image.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: r[0], y: r[1], z: r[2], w: 0),
+                "inputGVector": CIVector(x: g[0], y: g[1], z: g[2], w: 0),
+                "inputBVector": CIVector(x: b[0], y: b[1], z: b[2], w: 0),
+                "inputBiasVector": CIVector(x: bias[0], y: bias[1], z: bias[2], w: 0)
+            ])
+        case .colorControls(let saturation, let contrast, let brightness):
+            return image.applyingFilter("CIColorControls", parameters: [
+                "inputSaturation": saturation,
+                "inputContrast": contrast,
+                "inputBrightness": brightness
+            ])
+        case .temperature(let kelvin, let tint):
+            return image.applyingFilter("CITemperatureAndTint", parameters: [
+                "inputNeutral": CIVector(x: kelvin, y: tint),
+                "inputTargetNeutral": CIVector(x: 6500, y: 0)
+            ])
+        case .halation(let threshold, let opacity):
+            return halation(image, threshold: threshold, opacity: opacity)
+        case .sharpenLuminance(let sharpness, let radius):
+            return image.clampedToExtent().applyingFilter("CISharpenLuminance", parameters: [
+                "inputSharpness": sharpness,
+                "inputRadius": radius
+            ])
+        }
     }
 
-    /// Isolates bright areas, tints them red-orange, blooms them and screens them back on top.
-    private func halation(_ image: CIImage, look: FilmLook, pixelScale: CGFloat) -> CIImage {
+    /// Thresholds the highlights, tints them red-orange, blurs them and screens them back on top.
+    private func halation(_ image: CIImage, threshold: Double, opacity: Double) -> CIImage {
         let extent = image.extent
-        let gain = 1 / max(0.05, 1 - look.halationThreshold)
-        let luma = CIVector(x: 0.2126 * gain, y: 0.7152 * gain, z: 0.0722 * gain, w: 0)
-        let bias = -look.halationThreshold * gain
-
-        let mask = image
+        let glow = image
+            .applyingFilter("CIColorThreshold", parameters: ["inputThreshold": threshold])
             .applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": luma,
-                "inputGVector": luma,
-                "inputBVector": luma,
-                "inputBiasVector": CIVector(x: bias, y: bias, z: bias, w: 0)
+                "inputRVector": CIVector(x: 1.0, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0.22, y: 0, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0.05, y: 0, z: 0, w: 0)
             ])
-            .applyingFilter("CIColorClamp", parameters: [
-                "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
-                "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)
-            ])
-
-        let tinted = mask.applyingFilter("CIColorMatrix", parameters: [
-            "inputRVector": CIVector(x: look.halationStrength, y: 0, z: 0, w: 0),
-            "inputGVector": CIVector(x: 0, y: look.halationStrength * 0.22, z: 0, w: 0),
-            "inputBVector": CIVector(x: 0, y: 0, z: look.halationStrength * 0.08, w: 0)
-        ])
-
-        let glow = tinted
             .clampedToExtent()
-            .applyingFilter("CIBloom", parameters: [
-                "inputRadius": 30 * pixelScale,
-                "inputIntensity": 1.0
+            .applyingFilter("CIGaussianBlur", parameters: ["inputRadius": extent.width * 0.012])
+            .cropped(to: extent)
+            // Scaling the glow is equivalent to screening it at this opacity.
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: opacity, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: opacity, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: opacity, w: 0)
             ])
-            .applyingGaussianBlur(sigma: 16 * pixelScale)
-            .cropped(to: extent)
 
-        return glow
-            .applyingFilter("CIScreenBlendMode", parameters: ["inputBackgroundImage": image])
-            .cropped(to: extent)
+        return glow.applyingFilter("CIScreenBlendMode", parameters: ["inputBackgroundImage": image])
     }
 
-    /// Procedural monochrome grain centred on 50% grey, blended with soft light.
-    private func grain(over image: CIImage, amount: Double, size: CGFloat) -> CIImage {
-        guard amount > 0, let noise = CIFilter(name: "CIRandomGenerator")?.outputImage else { return image }
+    /// Soft monochrome noise whose alpha is the stock's grain intensity, overlaid on the image.
+    private func applyFilmGrain(to image: CIImage, intensity: Double) -> CIImage {
+        guard intensity > 0, let noise = CIFilter(name: "CIRandomGenerator")?.outputImage else { return image }
         let extent = image.extent
-        let channel = CIVector(x: 0, y: amount * 2, z: 0, w: 0)
-        let bias = 0.5 - amount
 
-        let layer = noise
+        let grain = noise
             // A random offset gives every frame its own grain pattern.
             .transformed(by: CGAffineTransform(translationX: CGFloat.random(in: -4000...0),
                                                y: CGFloat.random(in: -4000...0)))
-            .transformed(by: CGAffineTransform(scaleX: max(1, size), y: max(1, size)))
+            .cropped(to: extent)
+            .applyingFilter("CIColorControls", parameters: ["inputSaturation": 0.0])
+            .clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: ["inputRadius": 0.65])
+            .cropped(to: extent)
             .applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": channel,
-                "inputGVector": channel,
-                "inputBVector": channel,
                 "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
-                "inputBiasVector": CIVector(x: bias, y: bias, z: bias, w: 1)
+                "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: intensity)
             ])
-            .applyingGaussianBlur(sigma: max(0.4, size * 0.3))
+
+        return grain
+            .applyingFilter("CIOverlayBlendMode", parameters: ["inputBackgroundImage": image])
             .cropped(to: extent)
-
-        return layer
-            .applyingFilter("CISoftLightBlendMode", parameters: ["inputBackgroundImage": image])
-            .cropped(to: extent)
-    }
-
-    // MARK: - Tone curves
-
-    private func curvesData(_ look: FilmLook) -> Data {
-        let count = 64
-        var values: [Float] = []
-        values.reserveCapacity(count * 3)
-        for index in 0..<count {
-            let x = Float(index) / Float(count - 1)
-            values.append(interpolate(look.redCurve, at: x))
-            values.append(interpolate(look.greenCurve, at: x))
-            values.append(interpolate(look.blueCurve, at: x))
-        }
-        return values.withUnsafeBufferPointer { Data(buffer: $0) }
-    }
-
-    /// Monotone cubic (Fritsch–Carlson) interpolation over evenly spaced control points.
-    private func interpolate(_ points: [Float], at x: Float) -> Float {
-        let segments = points.count - 1
-        let step = 1 / Float(segments)
-        let slopes = (0..<segments).map { (points[$0 + 1] - points[$0]) / step }
-
-        func tangent(_ i: Int) -> Float {
-            if i == 0 { return slopes[0] }
-            if i == segments { return slopes[segments - 1] }
-            let a = slopes[i - 1], b = slopes[i]
-            return a * b <= 0 ? 0 : 2 * a * b / (a + b)
-        }
-
-        let i = min(segments - 1, max(0, Int(x / step)))
-        let t = (x - Float(i) * step) / step
-        let t2 = t * t, t3 = t2 * t
-        let value = (2 * t3 - 3 * t2 + 1) * points[i]
-            + (t3 - 2 * t2 + t) * step * tangent(i)
-            + (-2 * t3 + 3 * t2) * points[i + 1]
-            + (t3 - t2) * step * tangent(i + 1)
-        return min(1, max(0, value))
     }
 
     // MARK: - Analog date stamp
 
-    private func stamp(_ image: UIImage, date: Date) -> UIImage {
+    private func drawDateStamp(on image: UIImage, date: Date) -> UIImage {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "''yy MM dd"
         let text = formatter.string(from: date) as NSString
 
         let size = image.size
-        let shortEdge = min(size.width, size.height)
+        let fontSize = size.height * 0.026
         let glow = NSShadow()
-        glow.shadowColor = UIColor(red: 1, green: 0.32, blue: 0, alpha: 0.9)
-        glow.shadowBlurRadius = shortEdge * 0.012
+        glow.shadowColor = UIColor(red: 1.0, green: 0.2, blue: 0.0, alpha: 0.65)
+        glow.shadowBlurRadius = 4.0
         glow.shadowOffset = .zero
 
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: UIFont.monospacedSystemFont(ofSize: shortEdge * 0.042, weight: .bold),
-            .foregroundColor: UIColor(red: 1, green: 0.54, blue: 0.12, alpha: 0.94),
-            .kern: shortEdge * 0.003,
+            .font: UIFont(name: "Menlo-Bold", size: fontSize)
+                ?? UIFont.monospacedSystemFont(ofSize: fontSize, weight: .bold),
+            .foregroundColor: UIColor(red: 1.0, green: 0.34, blue: 0.08, alpha: 0.92),
             .shadow: glow
         ]
         let textSize = text.size(withAttributes: attributes)
-        let origin = CGPoint(x: size.width - textSize.width - shortEdge * 0.065,
-                             y: size.height - textSize.height - shortEdge * 0.05)
+        let origin = CGPoint(x: size.width - textSize.width - size.width * 0.045,
+                             y: size.height - textSize.height - size.height * 0.045)
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
